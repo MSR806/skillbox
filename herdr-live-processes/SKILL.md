@@ -1,94 +1,81 @@
 ---
 name: herdr-live-processes
-description: Use when starting live servers, watchers, workers, or long-running scripts; runs them in a Herdr sibling pane, preserves project context and focus, and verifies readiness.
+description: Use when starting live servers, watchers, workers, or long-running scripts inside herdr-app (HC_TERMINAL_ID is set); runs them in a visible pane beside the caller with hc, preserves project context and focus, and verifies readiness.
 ---
 
 # Herdr Live Processes
 
-Run persistent processes in a dedicated Herdr pane so they remain visible, controllable, and attached to the current project workspace.
+Run persistent processes in their own herdr-app pane so they stay visible, controllable, and in the current project. herdr-core's `hc` runs the terminal; labels put it in the caller's tab.
 
 ## Before Starting
 
-Load the `herdr` skill and follow its installed CLI guidance. Verify that the current agent is inside Herdr before issuing control commands:
+Check that you are inside herdr-app:
 
 ```bash
-test "${HERDR_ENV:-}" = 1
+test -n "${HC_TERMINAL_ID:-}"
 ```
 
-If this fails, explain that Herdr is unavailable and stop.
+If this fails, say that Herdr is unavailable and stop. `hc --skill` is the full, current manual; read it when something here is not enough. Ignore `HERDR_ENV` and the `herdr` CLI: they belong to the older Herdr TUI.
 
-Inspect the caller and current layout:
+Read the caller's space and tab from its labels:
 
 ```bash
-herdr pane current --current
-herdr pane layout --pane "$HERDR_PANE_ID"
+hc get "$HC_TERMINAL_ID"
 ```
 
-Keep the process in the current workspace and tab unless the user requests another location. Preserve the caller's working directory and record the caller pane ID so focus can be restored.
+Use `.labels["herdr.space"]` and `.labels["herdr.tab"]`. Keep the process in that space and tab unless the user asks for another place.
 
-## Create the Process Pane
+## Start the Process
 
-Split the caller pane in the direction that leaves both panes usable:
-
-- Split a wide pane to the right.
-- Split a narrow or tall pane down.
-- Use `--no-focus` and the caller's current directory.
+Pick a short unique name (`a-z 0-9 - _`, at most 32), such as `web` or `worker`. Check `hc ls` so it doesn't clash with a live terminal.
 
 ```bash
-herdr pane split --current --direction down --cwd "$PWD" --no-focus
+hc run --bg --name web --outlive-parent --cwd "$PWD" \
+  --label herdr.space=<space-id> --label herdr.tab=<tab-id> \
+  -- <command> <args...>
 ```
 
-Read the new pane ID from `.result.pane.pane_id`. Do not predict it.
+- The labels make it a new pane in the caller's tab. Focus stays with the caller.
+- `--outlive-parent` keeps it running after you exit, like a pane the user opened.
+- Pass a whole shell line as one quoted argument: `-- "cd app && bun dev"`.
+- Pass non-secret overrides inline (`"PORT=3001 bun dev"`). Prefer inherited credentials. Never print secret values.
 
-Pass required non-secret runtime overrides with repeated `--env KEY=VALUE` options on `pane split`. Prefer inherited credentials and avoid printing secret values.
+## Verify Readiness
 
-## Start and Verify
-
-Run the command in the new pane:
+When the exact ready text is known and stable, wait for it:
 
 ```bash
-herdr pane run <pane-id> "<command>"
+hc wait web --output "<ready-text>" --timeout 120
 ```
 
-Wait for a concrete readiness message only when its exact text is known and stable. Do not infer it from framework conventions; otherwise skip this wait and inspect the output directly:
+It matches only output printed after the wait starts, so run it straight after `hc run`. Don't guess ready text from framework conventions. A timeout is inconclusive: read the output before deciding.
 
 ```bash
-herdr pane wait-output <pane-id> \
-  --match "<ready-text>" \
-  --source recent-unwrapped \
-  --timeout 120000
+hc read web --lines 80
 ```
 
-A timeout is inconclusive because readiness output can change. Inspect recent output and verify the process independently before deciding startup failed.
+Then verify independently:
 
-Then verify the process:
+- HTTP server: take the URL from the output and call it or its health endpoint. Don't assume a host or port.
+- Worker, watcher, or script: `hc get web` (state, exit code) and recent output.
+- On failure, read the output and fix the cause instead of starting more panes.
 
-- For an HTTP server, read the advertised URL from the output, then call that URL or its health endpoint. Do not assume the default host or port.
-- For a worker, watcher, or script, run `herdr pane process-info --pane <pane-id>` and inspect recent output.
-- If startup fails, read the pane output and fix the cause instead of opening more panes.
+Report the terminal name, its address (`t…`), the command's status, and the URL or readiness signal.
 
-Restore focus to the caller after verification:
+## Stop, Restart, or Remove
 
 ```bash
-herdr agent focus <caller-pane-id>
+hc kill web && hc rm web    # stop it and close its pane
 ```
 
-Report the process pane ID, command status, and URL or readiness signal.
+To restart, stop it as above, then run the same `hc run` again and verify readiness again. To let it shut down gracefully first, send `hc keys web ctrl+c`, then `hc wait web`; the terminal usually ends with its program, so still `hc rm` it before running again.
 
-## Stop or Restart
-
-Send an interrupt to the process pane:
-
-```bash
-herdr pane send-keys <pane-id> ctrl+c
-```
-
-Confirm that the process returned to its shell before restarting it with `herdr pane run`. Close only panes created for this task, and only when cleanup is requested.
+You get a note when a process you started exits (`<hc>t7 web exited …`). Treat an unexpected one as a crash: `hc read` its last lines and report them. Remove only panes created for this task, and only when cleanup is requested.
 
 ## Rules
 
-- Do not detach the process from its Herdr pane.
-- Do not create a new workspace or tab unless requested.
-- Do not steal focus while starting background work.
-- Do not expose credentials in commands, output, or summaries.
-- Do not report success until readiness is verified.
+- Never sleep or poll for readiness: use `hc wait`, one per tool call.
+- Don't create a space or tab unless asked (`herdr-app --skill` covers that).
+- Don't steal focus while starting background work.
+- Don't expose credentials in commands, output, or summaries.
+- Don't report success until readiness is verified.
